@@ -577,7 +577,9 @@ export default class Viewer {
             break
          }
          // Lowering the target lifts the scene; ~0.6 radius per NDC unit lands close and the loop mops up the rest
-         camera.target = new Vector3(camera.target.x, camera.target.y - delta * 0.6 * camera.radius, camera.target.z)
+         // The target setter would rebuild beta and radius from the stale camera position, so the
+         // framing would no longer match the default it is recorded as
+         camera.setTarget(new Vector3(camera.target.x, camera.target.y - delta * 0.6 * camera.radius, camera.target.z), false, false, true)
       }
    }
 
