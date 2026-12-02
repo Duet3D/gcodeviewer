@@ -256,6 +256,9 @@ export default class Viewer {
       this.viewBox.onDirectionSelected = (direction) => {
          this.setCameraDirection(direction)
       }
+      // The main scene clears the whole canvas, also when rendered directly outside the render loop,
+      // so the cube has to follow every main scene render or that frame goes out without it
+      this.scene.onAfterRenderObservable.add(() => this.viewBox?.render())
 
       this.resetCamera()
 
@@ -288,7 +291,6 @@ export default class Viewer {
          }
 
          this.scene?.render()
-         this.viewBox?.render()
          // Shaders compile asynchronously and Babylon skips meshes whose effects are not ready yet
          if (!this.scene?.isReady()) {
             this.requestRender()
