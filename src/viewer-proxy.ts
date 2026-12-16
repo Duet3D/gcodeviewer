@@ -76,6 +76,9 @@ export default class ViewerProxy {
 
    constructor(canvas: HTMLCanvasElement) {
       this.mainCanvas = canvas
+      // Babylon sets touch-action on the canvas it renders to, which is the worker's stand-in here,
+      // so without this a touch drag also scrolls the page around the real one
+      this.mainCanvas.style.touchAction = 'none'
       this.webWorker = new ViewerWorker()
       this.webWorker.onmessage = (e) => {
          this.onmessage(e)
