@@ -1,5 +1,6 @@
 import { Engine } from '@babylonjs/core/Engines/engine'
 import { Scene } from '@babylonjs/core/scene'
+import { InputManager } from '@babylonjs/core/Inputs/scene.inputManager'
 import { Color4, Color3 } from '@babylonjs/core/Maths/math.color'
 import { ArcRotateCamera } from '@babylonjs/core/Cameras/arcRotateCamera'
 import { ArcRotateCameraKeyboardMoveInput } from '@babylonjs/core/Cameras/Inputs/arcRotateCameraKeyboardMoveInput'
@@ -26,6 +27,7 @@ import Axes from './Renderables/axes'
 import Ruler from './Renderables/ruler'
 import Workplace from './Renderables/workplace'
 import BuildObjects from './Renderables/buildobjects'
+import CameraPointersInput from './camerapointersinput'
 import '@babylonjs/core/Rendering/'
 
 export default class Viewer {
@@ -62,6 +64,8 @@ export default class Viewer {
    private alphaMode = false
    private progressMode = false
    private defaultFraming: 'bed' | 'print' = 'bed'
+   private framingInsetLeft = 0
+   private framingInsetRight = 0
    // Where the last default framing left the camera, to tell it apart from one the user has moved
    private defaultCameraState: { alpha: number; beta: number; radius: number; target: Vector3 } | null = null
    private cameraAtDefault = true
@@ -140,6 +144,10 @@ export default class Viewer {
       if (this.engine) {
          this.engine.resize()
          this.processor.gpuPicker.updateRenderTargetSize(this.engine.getRenderWidth(), this.engine.getRenderHeight())
+         // The default framing depends on the aspect ratio, so a camera the user has not moved is framed again
+         if (this.cameraAtDefault) {
+            this.resetCamera()
+         }
       }
    }
 
@@ -183,6 +191,8 @@ export default class Viewer {
       //Orbit Cam
       this.orbitCamera = new ArcRotateCamera('Camera', Math.PI / 2, 2.356194, 15, new Vector3(0, 0, 0), this.scene)
       this.orbitCamera.invertRotation = false
+      this.orbitCamera.inputs.removeByType('ArcRotateCameraPointersInput')
+      this.orbitCamera.inputs.add(new CameraPointersInput())
       this.orbitCamera.attachControl(this.offscreenCanvas, true)
       // Camera movement changes what sits under the (possibly resting) pointer. The view matrix also
       // keeps changing for as long as held keys or an inertia glide move the camera, so each change
@@ -207,6 +217,13 @@ export default class Viewer {
       this.orbitCamera.angularSensibilityX = 200
       this.orbitCamera.angularSensibilityY = 200
       this.orbitCamera.panningSensibility = 2
+      // The mouse rates move the view far too fast under a finger on a small screen
+      this.scene.onPointerObservable.add((pointerInfo) => {
+         const touch = (pointerInfo.event as PointerEvent).pointerType === 'touch'
+         this.orbitCamera!.angularSensibilityX = touch ? 400 : 200
+         this.orbitCamera!.angularSensibilityY = touch ? 400 : 200
+         this.orbitCamera!.panningSensibility = touch ? 6 : 2
+      }, PointerEventTypes.POINTERDOWN)
       this.orbitCamera.wheelPrecision = 0.25
 
       this.pointLight = new PointLight('pl', new Vector3(0, 1, -1), this.scene)
@@ -299,10 +316,43 @@ export default class Viewer {
          this.lastFrameUpdate = Date.now()
       })
 
+      // A long press on the cube is the touch equivalent of middle-clicking it
+      let cubeLongPressTimer: ReturnType<typeof setTimeout> | undefined
+      let cubeLongPressX = 0, cubeLongPressY = 0
+      let cubeLongPressFired = false
+      const cancelCubeLongPress = () => {
+         clearTimeout(cubeLongPressTimer)
+         cubeLongPressTimer = undefined
+      }
+
       this.scene.onPointerObservable.add((pointerInfo) => {
+         if (pointerInfo.type == PointerEventTypes.POINTERDOWN) {
+            cancelCubeLongPress()
+            cubeLongPressFired = false
+            if (this.viewBox?.pick(this.scene.pointerX, this.scene.pointerY)) {
+               cubeLongPressX = this.scene.pointerX
+               cubeLongPressY = this.scene.pointerY
+               cubeLongPressTimer = setTimeout(() => {
+                  cubeLongPressTimer = undefined
+                  cubeLongPressFired = true
+                  this.resetCamera(true)
+               }, InputManager.LongPressDelay)
+            }
+         } else if (pointerInfo.type == PointerEventTypes.POINTERMOVE) {
+            if (cubeLongPressTimer !== undefined
+               && Math.max(Math.abs(this.scene.pointerX - cubeLongPressX), Math.abs(this.scene.pointerY - cubeLongPressY)) > InputManager.DragMovementThreshold) {
+               cancelCubeLongPress()
+            }
+         } else if (pointerInfo.type == PointerEventTypes.POINTERUP) {
+            cancelCubeLongPress()
+         }
+
          if (pointerInfo.type == PointerEventTypes.POINTERTAP) {
             const direction = this.viewBox?.pick(this.scene.pointerX, this.scene.pointerY)
             if (direction) {
+               if (cubeLongPressFired) {
+                  return
+               }
                // Middle-click on the cube returns to the default framing; left-click snaps to the
                // clicked face/edge/corner
                if ((pointerInfo.event as any)?.button === 1) {
@@ -320,7 +370,8 @@ export default class Viewer {
                }
             } catch {}
          }
-         if (pointerInfo.type == PointerEventTypes.POINTERMOVE) {
+         // A finger has no hover, the moves of a press on the cube would only light up what it covers
+         if (pointerInfo.type == PointerEventTypes.POINTERMOVE && (pointerInfo.event as PointerEvent).pointerType !== 'touch') {
             this.viewBox?.updateHover(this.scene.pointerX, this.scene.pointerY)
          }
          if (pointerInfo.type == PointerEventTypes.POINTERDOWN) {
@@ -415,6 +466,31 @@ export default class Viewer {
       this.defaultFraming = mode
    }
 
+   // Widths in pixels of the host's controls along the left and right edges of the canvas, which the
+   // default framing keeps the model clear of
+   setFramingInset(left: number, right = 0) {
+      if (left === this.framingInsetLeft && right === this.framingInsetRight) {
+         return
+      }
+      this.framingInsetLeft = left
+      this.framingInsetRight = right
+      if (this.cameraAtDefault) {
+         this.resetCamera()
+      }
+   }
+
+   // Shares of the canvas width covered by the insets, scaled down together so the model keeps at
+   // least half the canvas
+   private framingInsetShares(): { left: number; right: number } {
+      const width = this.engine?.getRenderingCanvasClientRect()?.width ?? 0
+      if (width <= 0) {
+         return { left: 0, right: 0 }
+      }
+      const left = this.framingInsetLeft / width, right = this.framingInsetRight / width
+      const scale = (left + right > 0.5) ? 0.5 / (left + right) : 1
+      return { left: left * scale, right: right * scale }
+   }
+
    // Default framing: the whole bed plus whatever is loaded on it, so nothing sticks out of frame,
    // or in print mode just the printed geometry as long as something has been parsed
    resetCamera(animate = false) {
@@ -507,6 +583,7 @@ export default class Viewer {
       if (this.engine.getRenderWidth() >= 1 && this.engine.getRenderHeight() >= 1) {
          this.fitRadius(camera, corners)
          this.centerVertically(camera, corners)
+         this.centerHorizontally(camera, corners)
       }
 
       this.defaultCameraState = { alpha: -Math.PI / 2, beta: Math.PI / 4, radius: camera.radius, target: camera.target.clone() }
@@ -550,9 +627,10 @@ export default class Viewer {
             camera.radius *= 2
             continue
          }
-         // Fill 95% of the viewport width or 74% of its height, whichever binds first - the rest
-         // stays as breathing room, the taller share of it below for the playback controls
-         const fill = Math.max((ndc.maxX - ndc.minX) / 2 / 0.95, (ndc.maxY - ndc.minY) / 2 / 0.74)
+         // Fill 95% of the viewport width between the insets or 74% of its height, whichever binds
+         // first - the rest stays as breathing room, the taller share of it below for the playback controls
+         const insets = this.framingInsetShares()
+         const fill = Math.max((ndc.maxX - ndc.minX) / 2 / (0.95 * (1 - insets.left - insets.right)), (ndc.maxY - ndc.minY) / 2 / 0.74)
          if (fill <= 0) {
             break
          }
@@ -582,6 +660,26 @@ export default class Viewer {
          // The target setter would rebuild beta and radius from the stale camera position, so the
          // framing would no longer match the default it is recorded as
          camera.setTarget(new Vector3(camera.target.x, camera.target.y - delta * 0.6 * camera.radius, camera.target.z), false, false, true)
+      }
+   }
+
+   // Centre the corners in the part of the viewport between the insets, whose midpoint is clip space
+   // x = left share - right share. The look-at point moves along the camera's right axis by the world
+   // width one clip unit spans at the target, so a pass lands close and the loop absorbs the perspective
+   private centerHorizontally(camera: ArcRotateCamera, corners: Vector3[]) {
+      const insets = this.framingInsetShares()
+      for (let pass = 0; pass < 6; pass++) {
+         const ndc = this.projectCorners(camera, corners)
+         if (!ndc) {
+            break
+         }
+         const delta = insets.left - insets.right - (ndc.minX + ndc.maxX) / 2
+         if (Math.abs(delta) < 0.01) {
+            break
+         }
+         const halfWidth = camera.radius * Math.tan(camera.fov / 2) * this.engine!.getAspectRatio(camera)
+         const right = camera.getDirection(Vector3.Right())
+         camera.setTarget(camera.target.subtract(right.scale(delta * halfWidth)), false, false, true)
       }
    }
 

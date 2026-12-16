@@ -15,6 +15,7 @@ const mouseEventFields = [
    'detail',
    'eventPhase',
    'fromElement',
+   'isPrimary',
    'isTrusted',
    'layerX',
    'layerY',
@@ -25,6 +26,8 @@ const mouseEventFields = [
    'offsetY',
    'pageX',
    'pageY',
+   'pointerId',
+   'pointerType',
    'returnValue',
    'screenX',
    'screenY',
@@ -316,6 +319,11 @@ export default class ViewerProxy {
    // What resetCamera frames; leaving or returning to it arrives as a `cameradefault` event
    setDefaultFraming(mode: 'bed' | 'print'): void {
       this.webWorker.postMessage({ type: 'setDefaultFraming', mode: mode })
+   }
+
+   // Pixels along the left and right edges of the canvas that the host covers with its own controls
+   setFramingInset(left: number, right = 0): void {
+      this.webWorker.postMessage({ type: 'setFramingInset', left: left, right: right })
    }
 
    // Animating is for an explicit user action; load-time framing should just snap into place

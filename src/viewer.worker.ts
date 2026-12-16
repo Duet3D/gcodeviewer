@@ -137,6 +137,9 @@ self.addEventListener('message', async (message) => {
       case 'setDefaultFraming':
          self.viewer.setDefaultFraming(message.data.mode)
          break
+      case 'setFramingInset':
+         self.viewer.setFramingInset(message.data.left, message.data.right)
+         break
       case 'requestPrintBounds':
          self.viewer.postPrintBounds()
          break
